@@ -8,6 +8,9 @@ from pathlib import Path
 DEFAULT_FLAVOR = "rtx-pro-6000"
 DEFAULT_IMAGE = "pytorch/pytorch:2.8.0-cuda12.8-cudnn9-runtime"
 DEFAULT_TIMEOUT = "72h"
+DEFAULT_SERVER_HEALTH_URL = "http://127.0.0.1:8080/health"
+SERVER_LOG = "/tmp/decision-index-server.log"
+SERVER_START_TIMEOUT = 1800
 
 
 def package_source(root):
@@ -21,19 +24,59 @@ def package_source(root):
     return tmp
 
 
-def job_command(results_repo, engine, engine_args, suite_dataset, run_name, extra_run_args, git_url=None):
+def server_wait_command(health_url):
+    script = (
+        "import os, sys, time, urllib.request\n"
+        "pid, url, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]\n"
+        "opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+        f"deadline = time.time() + {SERVER_START_TIMEOUT}\n"
+        "while time.time() < deadline:\n"
+        "    try:\n"
+        "        os.kill(pid, 0)\n"
+        "    except OSError:\n"
+        "        print(open(log_path, errors='replace').read())\n"
+        "        raise SystemExit('sidecar server exited before becoming healthy')\n"
+        "    try:\n"
+        "        with opener.open(url, timeout=5) as r:\n"
+        "            if r.status == 200:\n"
+        "                break\n"
+        "    except Exception:\n"
+        "        pass\n"
+        "    time.sleep(5)\n"
+        "else:\n"
+        "    print(open(log_path, errors='replace').read())\n"
+        "    raise SystemExit('timed out waiting for sidecar server health')\n"
+        "print('sidecar server is healthy')\n"
+    )
+    return "python -c " + shlex.quote(script) + ' "$server_pid" ' + shlex.quote(health_url) + " " + shlex.quote(SERVER_LOG)
+
+
+def job_command(results_repo, engine, engine_args, suite_dataset, run_name, extra_run_args, git_url=None, server_command=None, server_health_url=None):
     install = f"pip install -q 'git+{git_url}#egg=decision-index[transformers]'" if git_url else "hf download " + shlex.quote(results_repo) + " code/decision-index-src.tar.gz --repo-type dataset --local-dir /tmp/src && tar xzf /tmp/src/code/decision-index-src.tar.gz -C /tmp/src && pip install -q '/tmp/src/decision-index[transformers]'"
     run = " ".join(["python -m decision_index pipeline", "--engine", shlex.quote(engine), *[shlex.quote(a) for a in engine_args], "--suite-dataset", shlex.quote(suite_dataset), "--out", shlex.quote("/tmp/runs/" + run_name), "--upload", shlex.quote(results_repo), "--upload-path", shlex.quote("runs/" + run_name), *[shlex.quote(a) for a in extra_run_args]])
-    return "set -euo pipefail; export HF_HUB_DISABLE_XET=1; pip install -q -U huggingface_hub && " + install + " && " + run
+    prefix = "set -euo pipefail; export HF_HUB_DISABLE_XET=1; pip install -q -U huggingface_hub && " + install
+    if not server_command:
+        return prefix + " && " + run
+    log = shlex.quote(SERVER_LOG)
+    server = (
+        "( " + server_command + " ) > " + log + " 2>&1 & server_pid=$!; "
+        "echo 'Waiting for sidecar server...'; "
+        "cleanup() { status=$?; kill \"$server_pid\" 2>/dev/null || true; wait \"$server_pid\" 2>/dev/null || true; "
+        "hf upload " + shlex.quote(results_repo) + " " + log + " " + shlex.quote("runs/" + run_name + "/server.log") + " --repo-type dataset >/dev/null 2>&1 || true; "
+        "exit \"$status\"; }; trap cleanup EXIT; "
+        + server_wait_command(server_health_url or DEFAULT_SERVER_HEALTH_URL) + "; "
+        + run
+    )
+    return prefix + "; " + server
 
 
-def submit(results_repo, engine, engine_args, suite_dataset, run_name, extra_run_args=(), flavor=DEFAULT_FLAVOR, image=DEFAULT_IMAGE, timeout=DEFAULT_TIMEOUT, git_url=None, namespace=None, private=True, token=None, dry_run=False, source_root=None):
+def submit(results_repo, engine, engine_args, suite_dataset, run_name, extra_run_args=(), flavor=DEFAULT_FLAVOR, image=DEFAULT_IMAGE, timeout=DEFAULT_TIMEOUT, git_url=None, namespace=None, private=True, token=None, dry_run=False, source_root=None, server_command=None, server_health_url=None):
     os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
     from huggingface_hub import HfApi, get_token
 
     token = token or os.environ.get("HF_TOKEN") or get_token()
     api = HfApi(token=token)
-    command = job_command(results_repo, engine, list(engine_args), suite_dataset, run_name, list(extra_run_args), git_url)
+    command = job_command(results_repo, engine, list(engine_args), suite_dataset, run_name, list(extra_run_args), git_url, server_command=server_command, server_health_url=server_health_url)
     if dry_run:
         return {"flavor": flavor, "image": image, "timeout": timeout, "command": command, "results_repo": results_repo}
     api.create_repo(results_repo, repo_type="dataset", private=private, exist_ok=True)

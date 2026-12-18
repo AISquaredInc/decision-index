@@ -6,6 +6,7 @@ from pathlib import Path
 
 from decision_index import constants as C
 from decision_index import editions
+from decision_index.hf_job import DEFAULT_SERVER_HEALTH_URL
 
 
 def parse_value(v):
@@ -128,7 +129,7 @@ def cmd_hf_job(args):
     if args.compact:
         extra += ["--compact"]
     extra += ["--edition", editions.get(args.edition)["id"]]
-    print(json.dumps(submit(args.results_repo, args.engine, engine_args, args.suite_dataset or editions.get(args.edition)["dataset"], args.run_name or args.engine, extra, flavor=args.flavor, image=args.image, timeout=args.timeout, git_url=args.git_url, namespace=args.namespace, private=not args.public, dry_run=args.dry_run), indent=2))
+    print(json.dumps(submit(args.results_repo, args.engine, engine_args, args.suite_dataset or editions.get(args.edition)["dataset"], args.run_name or args.engine, extra, flavor=args.flavor, image=args.image, timeout=args.timeout, git_url=args.git_url, namespace=args.namespace, private=not args.public, dry_run=args.dry_run, server_command=args.server_command, server_health_url=args.server_health_url), indent=2))
 
 
 def add_engine_args(p):
@@ -230,6 +231,8 @@ def build_parser():
     p.add_argument("--image", default="pytorch/pytorch:2.8.0-cuda12.8-cudnn9-runtime")
     p.add_argument("--timeout", default="72h")
     p.add_argument("--git-url", help="install the kit from this git URL instead of uploading a source snapshot")
+    p.add_argument("--server-command", help="shell command to start a sidecar /v1/systemone server in the background (use exec for the server process)")
+    p.add_argument("--server-health-url", default=DEFAULT_SERVER_HEALTH_URL, help="health URL to wait for before running the pipeline when --server-command is set")
     p.add_argument("--namespace")
     p.add_argument("--limit", type=int)
     p.add_argument("--compact", action="store_true")
