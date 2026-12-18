@@ -52,6 +52,10 @@ def server_wait_command(health_url):
 
 
 def job_command(results_repo, engine, engine_args, suite_dataset, run_name, extra_run_args, git_url=None, server_command=None, server_health_url=None):
+    if server_command:
+        server_command = " ".join(line.strip() for line in server_command.splitlines() if line.strip())
+    if server_health_url:
+        server_health_url = "".join(server_health_url.split())
     install = f"pip install -q 'git+{git_url}#egg=decision-index[transformers]'" if git_url else "hf download " + shlex.quote(results_repo) + " code/decision-index-src.tar.gz --repo-type dataset --local-dir /tmp/src && tar xzf /tmp/src/code/decision-index-src.tar.gz -C /tmp/src && pip install -q '/tmp/src/decision-index[transformers]'"
     run = " ".join(["python -m decision_index pipeline", "--engine", shlex.quote(engine), *[shlex.quote(a) for a in engine_args], "--suite-dataset", shlex.quote(suite_dataset), "--out", shlex.quote("/tmp/runs/" + run_name), "--upload", shlex.quote(results_repo), "--upload-path", shlex.quote("runs/" + run_name), *[shlex.quote(a) for a in extra_run_args]])
     prefix = "set -euo pipefail; export HF_HUB_DISABLE_XET=1; pip install -q -U huggingface_hub && " + install
